@@ -1,0 +1,64 @@
+function Get-GraphAccessTokenWithCertificate {
+    param(
+        [Parameter(Mandatory)][string]$TenantId,
+        [Parameter(Mandatory)][string]$ClientId,
+        [Parameter(Mandatory)][string]$Thumbprint,
+        [string]$CertStore = "Cert:\CurrentUser\My",
+        [string]$Scope     = "https://graph.microsoft.com/.default"
+    )
+
+    $cert = Get-ChildItem -Path "$CertStore\$Thumbprint" -ErrorAction Stop
+
+    function ConvertTo-Base64UrlString([byte[]]$Bytes) {
+        [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+','-').Replace('/','_')
+    }
+
+    $x5t = ConvertTo-Base64UrlString $cert.GetCertHash()
+
+    $header = @{ alg = "RS256"; typ = "JWT"; x5t = $x5t } | ConvertTo-Json -Compress
+    $encHeader = ConvertTo-Base64UrlString ([Text.Encoding]::UTF8.GetBytes($header))
+
+    $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $payload = @{
+        aud = "https://login.microsoftonline.com/$TenantId/oauth2/v2.0/token"
+        iss = $ClientId; sub = $ClientId
+        jti = [guid]::NewGuid().ToString()
+        nbf = $now; exp = $now + 600
+    } | ConvertTo-Json -Compress
+    $encPayload = ConvertTo-Base64UrlString ([Text.Encoding]::UTF8.GetBytes($payload))
+
+    $toSign = "$encHeader.$encPayload"
+    $rsa = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+    $sig = $rsa.SignData(
+        [Text.Encoding]::UTF8.GetBytes($toSign),
+        [Security.Cryptography.HashAlgorithmName]::SHA256,
+        [Security.Cryptography.RSASignaturePadding]::Pkcs1
+    )
+    $encSig = ConvertTo-Base64UrlString $sig
+    $assertion = "$toSign.$encSig"
+
+    $body = @{
+        client_id             = $ClientId
+        client_assertion_type = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+        client_assertion      = $assertion
+        scope                 = $Scope
+        grant_type            = "client_credentials"
+    }
+
+    $response = Invoke-RestMethod `
+        -Method Post `
+        -Uri "https://login.microsoftonline.com/$TenantId/oauth2/v2.0/token" `
+        -Body $body `
+        -ContentType "application/x-www-form-urlencoded"
+
+    return $response.access_token
+}
+
+# Usage:
+$token = Get-GraphAccessTokenWithCertificate `
+    -TenantId "your-tenant-id" `
+    -ClientId "your-client-id" `
+    -Thumbprint "YOUR_CERT_THUMBPRINT"
+
+$headers = @{ Authorization = "Bearer $token" }
+Invoke-RestMethod -Uri "https://graph.microsoft.com/v1.0/sites/contoso.sharepoint.com:/sites/MyTeamSite" -Headers $headers
