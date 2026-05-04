@@ -1,0 +1,12 @@
+$cert = Get-ChildItem -Path Cert:\CurrentUser\My\YOUR_THUMBPRINT
+
+# Check private key type
+if ($cert.PrivateKey -is [System.Security.Cryptography.RSACryptoServiceProvider]) {
+    Write-Host "Legacy CSP provider" -ForegroundColor Yellow
+}
+elseif ($cert.HasPrivateKey) {
+    $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+    if ($rsa -is [System.Security.Cryptography.RSACng]) {
+        Write-Host "Modern CNG provider" -ForegroundColor Green
+    }
+}
